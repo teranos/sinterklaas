@@ -81,7 +81,7 @@ fn seed() -> u64 {
     0x9E37_79B9_7F4A_7C15
 }
 
-/// Randomness: seeded once from the browser's Math.random, xorshift after.
+/// 「[Opus 5.5] Randomness: seeded once from the browser's Math.random, xorshift after.」
 #[derive(Resource)]
 struct Dice(u64);
 
@@ -97,7 +97,7 @@ impl Dice {
         self.0 = x;
         x
     }
-    /// Uniform in [0, 1).
+    /// 「[Opus 5.5] Uniform in [0, 1).」
     fn unit(&mut self) -> f32 {
         (self.next() >> 40) as f32 / (1u64 << 24) as f32
     }
