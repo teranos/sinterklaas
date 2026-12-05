@@ -509,6 +509,8 @@ fn ignite_randomly(
     set_on_fire(&mut commands, e, p.packing, &mut materials, m);
 }
 
+// A Bevy system takes its data as parameters; this one needs eight.
+#[allow(clippy::too_many_arguments)]
 fn spread_fire(
     mut commands: Commands,
     time: Res<Time>,
