@@ -142,6 +142,13 @@ struct Player;
 #[derive(Component)]
 struct Wall;
 
+/// The road's surface: what you can jump off.
+#[derive(Component)]
+struct Road;
+
+/// Upward speed a jump gives, metres per second.
+const JUMP: f32 = 7.5;
+
 #[derive(Component)]
 struct Package;
 
@@ -701,9 +708,16 @@ fn setup(
 
 // ---------------------------------------------------------------- the run
 
-/// Left and right push you across the road; gravity does the rest.
-fn steer(keys: Res<ButtonInput<KeyCode>>, mut player: Query<(&mut ConstantForce, &ComputedMass), With<Player>>) {
-    let Ok((mut force, mass)) = player.single_mut() else { return };
+/// Left and right push you across the road; space jumps off it; gravity does the rest.
+fn steer(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut player: Query<(&mut ConstantForce, &ComputedMass, &mut LinearVelocity, &CollidingEntities), With<Player>>,
+    road: Query<(), With<Road>>,
+) {
+    let Ok((mut force, mass, mut velocity, touching)) = player.single_mut() else { return };
+    if keys.just_pressed(KeyCode::Space) && touching.iter().any(|&e| road.contains(e)) {
+        velocity.0.y = velocity.0.y.max(0.0) + JUMP;
+    }
     let mut x = 0.0;
     if keys.any_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]) {
         x -= 1.0;
@@ -726,6 +740,7 @@ fn lay_tile(commands: &mut Commands, game: &mut Game, kit: &Kit, materials: &mut
 
     commands.spawn((
         OfRun,
+        Road,
         RigidBody::Static,
         Collider::cuboid(HALF_WIDTH * 2.0, 0.5, TILE + 0.6),
         Friction::new(0.6),
