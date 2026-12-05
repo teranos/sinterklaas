@@ -1,0 +1,17 @@
+[package]
+name = "sinterklaas"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bevy = { version = "0.19.0", default-features = false, features = ["3d", "ui", "webgl2", "default_font"] }
+rand = "0.8"
+getrandom = { version = "0.2", features = ["js"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+
+[profile.dev.package."*"]
+opt-level = 2
