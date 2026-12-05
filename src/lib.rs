@@ -27,9 +27,11 @@ const BEHIND: f32 = 40.0;
 const REBIRTH: f32 = 2.5;
 const PLAYER_SIZE: f32 = 1.2;
 /// Sideways push from steering, newtons per kilogram.
-const STEER: f32 = 22.0;
+const STEER: f32 = 14.0;
 /// Push down the road (W) or back up it (S), newtons per kilogram.
-const PUSH: f32 = 12.0;
+const PUSH: f32 = 9.0;
+/// Gravity, m/s²: stronger than any push, so you have weight.
+const GRAVITY: f32 = 25.0;
 const TEX: u32 = 64;
 
 /// The commit this wasm was built from, stamped by CI; "local" otherwise.
@@ -118,6 +120,7 @@ pub fn run() {
             ..default()
         }))
         .add_plugins(PhysicsPlugins::default())
+        .insert_resource(Gravity(Vec3::NEG_Y * GRAVITY))
         .insert_resource(ClearColor(Color::srgb(0.04, 0.04, 0.1)))
         .insert_resource(GlobalAmbientLight {
             color: Color::srgb(0.8, 0.8, 1.0),
@@ -148,7 +151,7 @@ struct Wall;
 struct Road;
 
 /// Upward speed a jump gives, metres per second.
-const JUMP: f32 = 7.5;
+const JUMP: f32 = 11.0;
 
 #[derive(Component)]
 struct Package;
@@ -611,7 +614,9 @@ fn spawn_player(commands: &mut Commands, kit: &Kit, rng: &mut Dice) {
             RigidBody::Dynamic,
             Collider::cuboid(1.0, 1.0, 1.0),
             Friction::new(0.35),
-            Restitution::new(0.2),
+            Restitution::new(0.0),
+            // Eight times as dense as the packages: you plough through them.
+            ColliderDensity(8.0),
             LinearDamping(0.02),
             AngularDamping(0.1),
             ConstantForce::default(),
