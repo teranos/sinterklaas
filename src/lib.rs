@@ -38,6 +38,8 @@ const TEX: u32 = 64;
 extern "C" {
     #[wasm_bindgen(js_namespace = Math, js_name = random)]
     fn js_random() -> f64;
+    #[wasm_bindgen(js_namespace = console, js_name = log)]
+    fn web_sys_log(s: &str);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -81,8 +83,27 @@ impl Dice {
     }
 }
 
+/// The commit this wasm was built from, stamped by CI; "local" otherwise.
+pub const COMMIT: &str = match option_env!("SINTERKLAAS_COMMIT") {
+    Some(c) => c,
+    None => "local",
+};
+/// When CI built this wasm, UTC.
+pub const BUILT: &str = match option_env!("SINTERKLAAS_BUILT") {
+    Some(b) => b,
+    None => "local",
+};
+
+/// Which build is running: `commit built`.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn build() -> String {
+    format!("{COMMIT} {BUILT}")
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen(start))]
 pub fn run() {
+    #[cfg(target_arch = "wasm32")]
+    web_sys_log(&format!("sinterklaas {COMMIT} built {BUILT}"));
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
