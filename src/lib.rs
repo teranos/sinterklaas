@@ -45,6 +45,17 @@ pub const BUILT: &str = match option_env!("SINTERKLAAS_BUILT") {
     None => "local",
 };
 
+/// Metres down the road this run; the page shows it once you die.
+static DISTANCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DEAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Metres you got before you died, or -1 while you are still going.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn score() -> i32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    if DEAD.load(Relaxed) { DISTANCE.load(Relaxed) as i32 } else { -1 }
+}
+
 /// Which build is running: `commit built`.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn build() -> String {
@@ -871,8 +882,14 @@ fn hits(
     // Your velocity the frame before: by the time a contact shows up here, the
     // solver has already stopped you.
     mut before: Local<Vec3>,
+    time: Res<Time>,
+    mut travelled: Local<f32>,
 ) {
     let Ok((me, at, velocity, touching)) = player.single() else { return };
+    // Only progress down the road counts.
+    let ahead = game.nearest(at.translation).map(Segment::ahead).unwrap_or(Vec3::NEG_Z);
+    *travelled += velocity.0.dot(ahead).max(0.0) * time.delta_secs();
+    DISTANCE.store(*travelled as u32, std::sync::atomic::Ordering::Relaxed);
     let fell = game
         .nearest(at.translation)
         .is_some_and(|seg| at.translation.y < seg.start.y - seg.slope * TILE - 6.0);
@@ -902,6 +919,8 @@ fn hits(
     #[cfg(not(target_arch = "wasm32"))]
     info!("{line}");
     *before = Vec3::ZERO;
+    *travelled = 0.0;
+    DEAD.store(true, std::sync::atomic::Ordering::Relaxed);
     game.dead = true;
     game.dead_for = 0.0;
     commands.entity(me).despawn();
@@ -1013,6 +1032,7 @@ fn rebirth(
         return;
     }
     *game = Game::default();
+    DEAD.store(false, std::sync::atomic::Ordering::Relaxed);
     for e in &of_run {
         commands.entity(e).despawn();
     }

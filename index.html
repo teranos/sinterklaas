@@ -15,16 +15,30 @@
       background: rgba(0, 0, 0, 0.6); padding: 16px 24px; border-radius: 8px;
       pointer-events: none; transition: opacity 0.4s;
     }
+    #died {
+      position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+      color: #fff; font: bold 96px/1 ui-monospace, Menlo, monospace; text-shadow: 0 4px 16px #000;
+      background: rgba(60, 0, 0, 0.35); pointer-events: none;
+    }
   </style>
 </head>
 <body>
   <canvas id="scene" tabindex="0"></canvas>
   <div id="stamp">__COMMIT__<br>__BUILT__</div>
+  <div id="died"></div>
   <script>setTimeout(() => { document.getElementById('stamp').style.opacity = 0; }, 3000);</script>
   <script type="module">
-    import init from './out/sinterklaas.js';
+    import init, { score } from './out/sinterklaas.js';
     // winit throws "Using exceptions for control flow" on purpose once its event loop starts.
     init().catch((e) => { if (!String(e).includes('Using exceptions for control flow')) throw e; });
+    // The die screen: the metres you got, shown only once you are in pieces.
+    const died = document.getElementById('died');
+    setInterval(() => {
+      let s = -1;
+      try { s = score(); } catch (_) {}
+      if (s >= 0) { died.textContent = s + ' m'; died.style.display = 'flex'; }
+      else { died.style.display = 'none'; }
+    }, 100);
     setTimeout(() => document.getElementById('scene').focus(), 500);
   </script>
 </body>
