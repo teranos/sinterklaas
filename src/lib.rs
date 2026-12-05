@@ -29,6 +29,8 @@ const REBIRTH: f32 = 2.5;
 const PLAYER_SIZE: f32 = 1.2;
 /// Sideways push from steering, newtons per kilogram.
 const STEER: f32 = 22.0;
+/// Push down the road (W) or back up it (S), newtons per kilogram.
+const PUSH: f32 = 12.0;
 const TEX: u32 = 64;
 
 /// The commit this wasm was built from, stamped by CI; "local" otherwise.
@@ -725,7 +727,15 @@ fn steer(
     if keys.any_pressed([KeyCode::KeyD, KeyCode::ArrowRight]) {
         x += 1.0;
     }
-    force.0 = Vec3::X * x * STEER * mass.value();
+    // W pushes you on down the road, S leans back against it.
+    let mut z = 0.0;
+    if keys.any_pressed([KeyCode::KeyW, KeyCode::ArrowUp]) {
+        z -= 1.0;
+    }
+    if keys.any_pressed([KeyCode::KeyS, KeyCode::ArrowDown]) {
+        z += 1.0;
+    }
+    force.0 = (Vec3::X * x * STEER + Vec3::Z * z * PUSH) * mass.value();
 }
 
 /// One tile of road, its rails, the walls on it and the packages rolling down it.
