@@ -55,7 +55,7 @@ jobs:
       - run: wasm-bindgen --target web --no-typescript --out-dir site/out target/wasm32-unknown-unknown/scene/sinterklaas.wasm
       - name: Page and build-info.json
         run: |
-          sed -e "s/__COMMIT__/${SINTERKLAAS_COMMIT}/" -e "s/__BUILT__/${SINTERKLAAS_BUILT}/" index.html > site/index.html
+          sed -e "s/__COMMIT__/${SINTERKLAAS_COMMIT}/g" -e "s/__BUILT__/${SINTERKLAAS_BUILT}/g" index.html > site/index.html
           printf '{"commit":"%s","built":"%s"}\n' "$SINTERKLAAS_COMMIT" "$SINTERKLAAS_BUILT" > site/build-info.json
           cat site/build-info.json
           grep -F -e "$SINTERKLAAS_COMMIT" site/index.html site/out/sinterklaas_bg.wasm -l
