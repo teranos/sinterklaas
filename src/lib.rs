@@ -628,6 +628,9 @@ fn spawn_player(commands: &mut Commands, kit: &Kit, rng: &mut Dice) {
             Restitution::new(0.0),
             // Eight times as dense as the packages: you plough through them.
             ColliderDensity(8.0),
+            // At 50 m/s you move further per step than a rail is thick: sweep
+            // the path between steps so you cannot pass through one.
+            SweptCcd::default(),
             LinearDamping(0.02),
             AngularDamping(0.1),
             ConstantForce::default(),
@@ -787,13 +790,18 @@ fn lay_tile(commands: &mut Commands, game: &mut Game, kit: &Kit, materials: &mut
     for side in [-1.0, 1.0] {
         commands.spawn((
             OfRun,
-            RigidBody::Static,
-            // Taller than it looks, so nothing gets over it.
-            Collider::cuboid(0.5, 8.0, TILE + OVERLAP),
-            Friction::new(0.2),
             Mesh3d(kit.rail.clone()),
             MeshMaterial3d(kit.wall.clone()),
             Transform::from_translation(at(TILE / 2.0, side * (HALF_WIDTH + 0.25), 0.8)).with_rotation(rotation),
+        ));
+        // What actually holds you in: much taller and thicker than the bricks you
+        // see, reaching outward from the road's edge, so nothing gets over or through.
+        commands.spawn((
+            OfRun,
+            RigidBody::Static,
+            Collider::cuboid(4.5, 8.0, TILE + OVERLAP),
+            Friction::new(0.2),
+            Transform::from_translation(at(TILE / 2.0, side * (HALF_WIDTH + 2.25), 0.8)).with_rotation(rotation),
         ));
     }
     // Walls come closer together the further you get.
