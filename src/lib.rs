@@ -218,7 +218,7 @@ impl Game {
         self.segments.iter().find_map(|seg| {
             let run = seg.start.z - z;
             let horizontal = TILE / (1.0 + seg.slope * seg.slope).sqrt();
-            (0.0..=horizontal).contains(&run).then(|| seg.start.y - seg.slope * run)
+            (0.0..=horizontal).contains(&run).then_some(seg.start.y - seg.slope * run)
         })
     }
 }
