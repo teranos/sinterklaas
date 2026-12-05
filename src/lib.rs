@@ -1,13 +1,13 @@
-//! Pakjesavond: you are a package rolling down an endless path, with other packages.
+//! Pakjesavond: you are a package tumbling down an endless path, with other packages.
 //!
-//! The path slopes down forever and you keep getting faster. Roll into a package
-//! and it joins the trail behind you; every stretch of road, another one drops in.
-//! The trail is your score. A wall, or a package on fire, and you explode.
-//!
-//! No text: the trail is the score.
+//! Everything is a rigid body under gravity (avian3d): the path gets steeper the
+//! further it goes, so you get faster. Bump into a package and it is tied to the end
+//! of your trail. Every stretch of road another one drops in. The trail is your
+//! score. Touch a wall or a burning package and you explode.
 
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
+use avian3d::prelude::*;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
@@ -17,21 +17,36 @@ use bevy::window::WindowPlugin;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
-/// Drop per metre of path.
-const SLOPE: f32 = 0.3;
 const HALF_WIDTH: f32 = 6.0;
+/// Length of one road tile, along its surface.
 const TILE: f32 = 20.0;
-/// How far ahead the path is laid, and how far behind it is taken away.
 const AHEAD: f32 = 160.0;
-const BEHIND: f32 = 30.0;
-const START_SPEED: f32 = 12.0;
-const MAX_SPEED: f32 = 50.0;
+const BEHIND: f32 = 40.0;
 /// Metres per bonus package.
 const BONUS_EVERY: f32 = 40.0;
 /// Seconds in pieces before the next run.
 const REBIRTH: f32 = 2.5;
 const PLAYER_SIZE: f32 = 1.2;
+/// Sideways push from steering, newtons per kilogram.
+const STEER: f32 = 22.0;
 const TEX: u32 = 64;
+
+/// The commit this wasm was built from, stamped by CI; "local" otherwise.
+pub const COMMIT: &str = match option_env!("SINTERKLAAS_COMMIT") {
+    Some(c) => c,
+    None => "local",
+};
+/// When CI built this wasm, UTC.
+pub const BUILT: &str = match option_env!("SINTERKLAAS_BUILT") {
+    Some(b) => b,
+    None => "local",
+};
+
+/// Which build is running: `commit built`.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn build() -> String {
+    format!("{COMMIT} {BUILT}")
+}
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
@@ -39,7 +54,7 @@ extern "C" {
     #[wasm_bindgen(js_namespace = Math, js_name = random)]
     fn js_random() -> f64;
     #[wasm_bindgen(js_namespace = console, js_name = log)]
-    fn web_sys_log(s: &str);
+    fn console_log(s: &str);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -81,29 +96,15 @@ impl Dice {
     fn chance(&mut self, p: f32) -> bool {
         self.unit() < p
     }
-}
-
-/// The commit this wasm was built from, stamped by CI; "local" otherwise.
-pub const COMMIT: &str = match option_env!("SINTERKLAAS_COMMIT") {
-    Some(c) => c,
-    None => "local",
-};
-/// When CI built this wasm, UTC.
-pub const BUILT: &str = match option_env!("SINTERKLAAS_BUILT") {
-    Some(b) => b,
-    None => "local",
-};
-
-/// Which build is running: `commit built`.
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
-pub fn build() -> String {
-    format!("{COMMIT} {BUILT}")
+    fn vec(&mut self, r: f32) -> Vec3 {
+        Vec3::new(self.range(-r..r), self.range(-r..r), self.range(-r..r))
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen(start))]
 pub fn run() {
     #[cfg(target_arch = "wasm32")]
-    web_sys_log(&format!("sinterklaas {COMMIT} built {BUILT}"));
+    console_log(&format!("sinterklaas {COMMIT} built {BUILT}"));
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -115,6 +116,7 @@ pub fn run() {
             }),
             ..default()
         }))
+        .add_plugins(PhysicsPlugins::default())
         .insert_resource(ClearColor(Color::srgb(0.04, 0.04, 0.1)))
         .insert_resource(GlobalAmbientLight {
             color: Color::srgb(0.8, 0.8, 1.0),
@@ -123,80 +125,28 @@ pub fn run() {
         })
         .insert_resource(Game::default())
         .add_systems(Startup, setup)
-        .add_systems(
-            Update,
-            (
-                roll,
-                lay_path,
-                rollers,
-                trail,
-                falling,
-                hits,
-                bonus,
-                place,
-                follow_camera,
-            )
-                .chain(),
-        )
+        .add_systems(Update, (steer, lay_path, hits, bonus, follow_camera).chain())
         .add_systems(Update, (flames, shards, rebirth, flutter))
         .run();
 }
 
-// ---------------------------------------------------------------- the path
+// ---------------------------------------------------------------- components
 
-/// Down the path, in world space, per metre.
-fn along() -> Vec3 {
-    Vec3::new(0.0, -SLOPE, -1.0)
-}
-
-/// Up from the path's surface.
-fn up() -> Vec3 {
-    Vec3::new(0.0, 1.0, -SLOPE).normalize()
-}
-
-/// The path's tilt: turns +Y onto `up()`.
-fn tilt() -> Quat {
-    Quat::from_rotation_x(-SLOPE.atan())
-}
-
-/// `x` across the path, `s` metres down it, `h` above it.
-fn world(x: f32, s: f32, h: f32) -> Vec3 {
-    Vec3::X * x + along() * s + up() * h
-}
-
-/// Where a thing is on the path.
-#[derive(Component, Clone, Copy)]
-struct PathPos {
-    x: f32,
-    s: f32,
-    h: f32,
-}
-
-/// How far a thing has rolled, in radians.
-#[derive(Component, Default)]
-struct Spin(f32);
-
-/// Everything one run puts on the path, taken away when the next starts.
+/// Everything one run puts in the world, taken away when the next starts.
 #[derive(Component)]
 struct OfRun;
 
 #[derive(Component)]
-struct Wall {
-    half: f32,
-}
+struct Player;
 
 #[derive(Component)]
-struct Roller {
-    speed: f32,
-}
+struct Wall;
+
+#[derive(Component)]
+struct Package;
 
 #[derive(Component)]
 struct InTrail;
-
-#[derive(Component)]
-struct Falling {
-    v: f32,
-}
 
 #[derive(Component)]
 struct Burning;
@@ -210,42 +160,57 @@ struct Flame {
 /// A piece flying after an explosion.
 #[derive(Component)]
 struct Shard {
-    velocity: Vec3,
-    turn: Vec3,
     life: f32,
 }
 
-#[derive(Component)]
-struct Player;
+/// One straight stretch of road: where it starts and how steep it is.
+struct Segment {
+    start: Vec3,
+    slope: f32,
+}
 
 #[derive(Resource)]
 struct Game {
-    s: f32,
-    x: f32,
-    speed: f32,
     dead: bool,
     dead_for: f32,
     trail: Vec<Entity>,
-    next_tile: f32,
+    /// The joints tying the trail together.
+    links: Vec<Entity>,
+    /// Where the next tile starts.
+    laid_end: Vec3,
+    /// Road laid so far, along its surface.
+    laid: f32,
+    tiles: u32,
     next_wall: f32,
-    next_roller: f32,
     next_bonus: f32,
+    segments: Vec<Segment>,
 }
 
 impl Default for Game {
     fn default() -> Self {
         Game {
-            s: 0.0,
-            x: 0.0,
-            speed: START_SPEED,
             dead: false,
             dead_for: 0.0,
             trail: Vec::new(),
-            next_tile: -BEHIND,
-            next_wall: 45.0,
-            next_roller: 15.0,
+            links: Vec::new(),
+            laid_end: Vec3::new(0.0, 0.0, 10.0),
+            laid: 0.0,
+            tiles: 0,
+            next_wall: 60.0,
             next_bonus: BONUS_EVERY,
+            segments: Vec::new(),
         }
+    }
+}
+
+impl Game {
+    /// Height of the road under world `z`, if road has been laid there.
+    fn road_y(&self, z: f32) -> Option<f32> {
+        self.segments.iter().find_map(|seg| {
+            let run = seg.start.z - z;
+            let horizontal = TILE / (1.0 + seg.slope * seg.slope).sqrt();
+            (0.0..=horizontal).contains(&run).then(|| seg.start.y - seg.slope * run)
+        })
     }
 }
 
@@ -270,23 +235,24 @@ impl Packing {
         Packing::Straw,
         Packing::WoodCrate,
     ];
+
+    /// How it grips the road: (friction, bounciness).
+    fn feel(self) -> (f32, f32) {
+        match self {
+            Packing::Cardboard => (0.8, 0.1),
+            Packing::GiftPaper => (0.5, 0.15),
+            Packing::BubbleWrap => (0.6, 0.6),
+            Packing::Straw => (1.0, 0.05),
+            Packing::WoodCrate => (0.7, 0.1),
+            Packing::Tin => (0.3, 0.35),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
     Box,
     Drum,
-}
-
-#[derive(Component)]
-struct Package {
-    dims: Vec3,
-}
-
-impl Package {
-    fn radius(&self) -> f32 {
-        self.dims.x.max(self.dims.z) * 0.5
-    }
 }
 
 // ---------------------------------------------------------------- patterns
@@ -478,6 +444,7 @@ struct Kit {
     tile: Handle<Mesh>,
     rail: Handle<Mesh>,
     player_mat: Handle<StandardMaterial>,
+    player_ribbon: Handle<StandardMaterial>,
 }
 
 /// A ribbon piece that flutters around its resting rotation.
@@ -491,7 +458,7 @@ struct Flutter {
 }
 
 /// Bands around the package and a bow on top with two loops and two tails.
-/// Children of a unit mesh, so they follow the package's own scale and roll.
+/// Children of a unit mesh, so they follow the package's own scale and tumble.
 fn add_ribbon(
     parent: &mut ChildSpawnerCommands,
     kit: &Kit,
@@ -554,16 +521,15 @@ fn flutter(time: Res<Time>, mut q: Query<(&Flutter, &mut Transform)>) {
     }
 }
 
-/// A package with its own packing, shape, pattern and ribbon, at `pos` on the path.
+/// A package as a rigid body: its own packing, shape, pattern, weight and grip.
 fn spawn_package(
     commands: &mut Commands,
     materials: &mut Assets<StandardMaterial>,
     kit: &Kit,
     rng: &mut Dice,
-    x: f32,
-    s: f32,
-    lift: f32,
-) -> (Entity, Vec3) {
+    at: Vec3,
+    rotation: Quat,
+) -> Entity {
     let packing = if rng.chance(0.12) { Packing::Tin } else { Packing::ALL[rng.index(Packing::ALL.len())] };
     let shape = match packing {
         Packing::Tin => Shape::Drum,
@@ -599,20 +565,26 @@ fn spawn_package(
         perceptual_roughness: 0.3,
         ..default()
     });
-    let mesh = match shape {
-        Shape::Box => kit.cube.clone(),
-        Shape::Drum => kit.drum.clone(),
+    // Unit mesh and unit collider: the transform's scale sizes both.
+    let (mesh, collider) = match shape {
+        Shape::Box => (kit.cube.clone(), Collider::cuboid(1.0, 1.0, 1.0)),
+        Shape::Drum => (kit.drum.clone(), Collider::cylinder(0.5, 1.0)),
     };
-    let pos = PathPos { x, s, h: dims.y / 2.0 + lift };
-    let e = commands
+    let (friction, bounce) = packing.feel();
+    commands
         .spawn((
             OfRun,
-            Package { dims },
-            pos,
-            Spin(rng.range(0.0..std::f32::consts::TAU)),
+            Package,
+            RigidBody::Dynamic,
+            collider,
+            Friction::new(friction),
+            Restitution::new(bounce),
+            // Packages lose speed to the air and the road more than you do.
+            LinearDamping(0.35),
+            AngularDamping(0.4),
             Mesh3d(mesh),
             MeshMaterial3d(material),
-            Transform::from_translation(world(pos.x, pos.s, pos.h)).with_scale(dims),
+            Transform::from_translation(at).with_rotation(rotation).with_scale(dims),
         ))
         .with_children(|p| {
             // Crates and straw bales go without a bow.
@@ -620,8 +592,27 @@ fn spawn_package(
                 add_ribbon(p, kit, shape, &ribbon, 0.3, rng);
             }
         })
-        .id();
-    (e, dims)
+        .id()
+}
+
+fn spawn_player(commands: &mut Commands, kit: &Kit, rng: &mut Dice) {
+    commands
+        .spawn((
+            OfRun,
+            Player,
+            RigidBody::Dynamic,
+            Collider::cuboid(1.0, 1.0, 1.0),
+            Friction::new(0.35),
+            Restitution::new(0.2),
+            LinearDamping(0.02),
+            AngularDamping(0.1),
+            ConstantForce::default(),
+            CollidingEntities::default(),
+            Mesh3d(kit.cube.clone()),
+            MeshMaterial3d(kit.player_mat.clone()),
+            Transform::from_xyz(0.0, PLAYER_SIZE, 4.0).with_scale(Vec3::splat(PLAYER_SIZE)),
+        ))
+        .with_children(|p| add_ribbon(p, kit, Shape::Box, &kit.player_ribbon, 0.6, rng));
 }
 
 fn setup(
@@ -646,7 +637,6 @@ fn setup(
     let player_tex = gift_paper(&mut images, 1, Color::srgb(0.75, 0.05, 0.1), Color::srgb(0.98, 0.85, 0.35));
     let road_tex = road(&mut images);
     let brick_tex = bricks(&mut images);
-    let tile_len = TILE * along().length();
 
     let kit = Kit {
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
@@ -682,11 +672,18 @@ fn setup(
             perceptual_roughness: 0.9,
             ..default()
         }),
-        tile: meshes.add(Cuboid::new(HALF_WIDTH * 2.0, 0.5, tile_len)),
-        rail: meshes.add(Cuboid::new(0.5, 0.9, tile_len)),
+        // Tiles overlap a little so there is no seam to catch on.
+        tile: meshes.add(Cuboid::new(HALF_WIDTH * 2.0, 0.5, TILE + 0.6)),
+        rail: meshes.add(Cuboid::new(0.5, 1.6, TILE + 0.6)),
         player_mat: materials.add(StandardMaterial {
             base_color_texture: Some(player_tex),
             perceptual_roughness: 0.4,
+            ..default()
+        }),
+        player_ribbon: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.95, 0.85, 0.2),
+            metallic: 0.6,
+            perceptual_roughness: 0.3,
             ..default()
         }),
     };
@@ -695,193 +692,148 @@ fn setup(
         DirectionalLight { illuminance: 7000.0, shadow_maps_enabled: false, ..default() },
         Transform::from_xyz(6.0, 20.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    commands.spawn((Camera3d::default(), Transform::from_translation(world(0.0, -10.0, 6.0)).looking_at(Vec3::ZERO, Vec3::Y)));
+    commands.spawn((Camera3d::default(), Transform::from_xyz(0.0, 7.0, 16.0).looking_at(Vec3::new(0.0, 0.0, 0.0), Vec3::Y)));
 
-    // You: a red and gold polka-dot package.
-    let ribbon = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.95, 0.85, 0.2),
-        metallic: 0.6,
-        perceptual_roughness: 0.3,
-        ..default()
-    });
-    commands
-        .spawn((
-            Player,
-            PathPos { x: 0.0, s: 0.0, h: PLAYER_SIZE / 2.0 },
-            Spin(0.0),
-            Mesh3d(kit.cube.clone()),
-            MeshMaterial3d(kit.player_mat.clone()),
-            Transform::from_scale(Vec3::splat(PLAYER_SIZE)),
-            Visibility::Visible,
-        ))
-        .with_children(|p| add_ribbon(p, &kit, Shape::Box, &ribbon, 0.6, &mut rng));
-
+    spawn_player(&mut commands, &kit, &mut rng);
     commands.insert_resource(kit);
     commands.insert_resource(rng);
 }
 
 // ---------------------------------------------------------------- the run
 
-/// You roll on, faster the further you get; left and right steer.
-fn roll(
-    keys: Res<ButtonInput<KeyCode>>,
-    time: Res<Time>,
-    mut game: ResMut<Game>,
-    mut player: Query<(&mut PathPos, &mut Spin), With<Player>>,
-) {
-    if game.dead {
-        return;
-    }
-    let dt = time.delta_secs();
-    game.speed = (START_SPEED + game.s * 0.025).min(MAX_SPEED);
-    game.s += game.speed * dt;
-    let mut steer = 0.0;
+/// Left and right push you across the road; gravity does the rest.
+fn steer(keys: Res<ButtonInput<KeyCode>>, mut player: Query<(&mut ConstantForce, &ComputedMass), With<Player>>) {
+    let Ok((mut force, mass)) = player.single_mut() else { return };
+    let mut x = 0.0;
     if keys.any_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]) {
-        steer -= 1.0;
+        x -= 1.0;
     }
     if keys.any_pressed([KeyCode::KeyD, KeyCode::ArrowRight]) {
-        steer += 1.0;
+        x += 1.0;
     }
-    let edge = HALF_WIDTH - PLAYER_SIZE / 2.0;
-    game.x = (game.x + steer * (9.0 + game.speed * 0.25) * dt).clamp(-edge, edge);
-    let Ok((mut pos, mut spin)) = player.single_mut() else { return };
-    pos.s = game.s;
-    pos.x = game.x;
-    spin.0 += game.speed * dt / (PLAYER_SIZE / 2.0);
+    force.0 = Vec3::X * x * STEER * mass.value();
 }
 
-/// Lays road, walls and rolling packages ahead; takes them away behind.
+/// One tile of road, its rails, the walls on it and the packages rolling down it.
+fn lay_tile(commands: &mut Commands, game: &mut Game, kit: &Kit, materials: &mut Assets<StandardMaterial>, rng: &mut Dice) {
+    // The road gets steeper the further it goes.
+    let slope = (0.2 + game.tiles as f32 * 0.008).min(0.65);
+    let rotation = Quat::from_rotation_x(-slope.atan());
+    let down = rotation * Vec3::NEG_Z;
+    let up = rotation * Vec3::Y;
+    let start = game.laid_end;
+    let at = |along: f32, x: f32, h: f32| start + down * along + Vec3::X * x + up * h;
+
+    commands.spawn((
+        OfRun,
+        RigidBody::Static,
+        Collider::cuboid(HALF_WIDTH * 2.0, 0.5, TILE + 0.6),
+        Friction::new(0.6),
+        Mesh3d(kit.tile.clone()),
+        MeshMaterial3d(kit.road.clone()),
+        Transform::from_translation(at(TILE / 2.0, 0.0, -0.25)).with_rotation(rotation),
+    ));
+    for side in [-1.0, 1.0] {
+        commands.spawn((
+            OfRun,
+            RigidBody::Static,
+            Collider::cuboid(0.5, 1.6, TILE + 0.6),
+            Friction::new(0.2),
+            Mesh3d(kit.rail.clone()),
+            MeshMaterial3d(kit.wall.clone()),
+            Transform::from_translation(at(TILE / 2.0, side * (HALF_WIDTH + 0.25), 0.8)).with_rotation(rotation),
+        ));
+    }
+    // Walls come closer together the further you get.
+    while game.next_wall < game.laid + TILE {
+        let along = game.next_wall - game.laid;
+        let half = rng.range(1.2..3.2);
+        let x = rng.range(-HALF_WIDTH + half..HALF_WIDTH - half);
+        commands.spawn((
+            OfRun,
+            Wall,
+            RigidBody::Static,
+            Collider::cuboid(1.0, 1.0, 1.0),
+            Mesh3d(kit.cube.clone()),
+            MeshMaterial3d(kit.wall.clone()),
+            Transform::from_translation(at(along, x, 0.9))
+                .with_rotation(rotation)
+                .with_scale(Vec3::new(half * 2.0, 1.8, 0.7)),
+        ));
+        game.next_wall += (32.0 - game.next_wall * 0.012).max(8.0) * rng.range(0.7..1.3);
+    }
+    // Packages already tumbling down; more of them burn further on.
+    if game.tiles > 0 {
+        for _ in 0..1 + rng.index(3) {
+            let along = rng.range(2.0..TILE - 2.0);
+            let x = rng.range(-HALF_WIDTH + 1.2..HALF_WIDTH - 1.2);
+            let spin = Quat::from_rotation_y(rng.range(0.0..std::f32::consts::TAU));
+            let e = spawn_package(commands, materials, kit, rng, at(along, x, 1.2), rotation * spin);
+            if rng.chance((0.06 + game.laid * 0.0003).min(0.35)) {
+                commands.entity(e).insert(Burning).with_child((
+                    PointLight { color: Color::srgb(1.0, 0.5, 0.15), intensity: 300_000.0, range: 7.0, ..default() },
+                    Transform::from_xyz(0.0, 1.0, 0.0),
+                ));
+            }
+        }
+    }
+    game.segments.push(Segment { start, slope });
+    game.laid_end = at(TILE, 0.0, 0.0);
+    game.laid += TILE;
+    game.tiles += 1;
+}
+
+/// Lays road ahead of you; takes away what you have left behind.
 fn lay_path(
     mut commands: Commands,
     mut game: ResMut<Game>,
     kit: Res<Kit>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut rng: ResMut<Dice>,
-    things: Query<(Entity, &PathPos), (With<OfRun>, Without<InTrail>, Without<Shard>)>,
+    player: Query<&Transform, With<Player>>,
+    things: Query<(Entity, &Transform), (With<OfRun>, Without<InTrail>, Without<Player>)>,
 ) {
-    if game.dead {
-        return;
+    let Ok(me) = player.single() else { return };
+    while game.laid_end.z > me.translation.z - AHEAD {
+        lay_tile(&mut commands, &mut game, &kit, &mut materials, &mut rng);
     }
-    let horizon = game.s + AHEAD;
-    while game.next_tile < horizon {
-        let mid = game.next_tile + TILE / 2.0;
-        commands.spawn((
-            OfRun,
-            PathPos { x: 0.0, s: mid, h: -0.25 },
-            Mesh3d(kit.tile.clone()),
-            MeshMaterial3d(kit.road.clone()),
-            Transform::default(),
-        ));
-        for side in [-1.0, 1.0] {
-            commands.spawn((
-                OfRun,
-                PathPos { x: side * (HALF_WIDTH + 0.25), s: mid, h: 0.45 },
-                Mesh3d(kit.rail.clone()),
-                MeshMaterial3d(kit.wall.clone()),
-                Transform::default(),
-            ));
-        }
-        game.next_tile += TILE;
-    }
-    // Walls come closer together the further you get.
-    while game.next_wall < horizon {
-        let s = game.next_wall;
-        let half = rng.range(1.2..3.2);
-        let x = rng.range(-HALF_WIDTH + half..HALF_WIDTH - half);
-        commands.spawn((
-            OfRun,
-            Wall { half },
-            PathPos { x, s, h: 0.9 },
-            Mesh3d(kit.cube.clone()),
-            MeshMaterial3d(kit.wall.clone()),
-            Transform::from_scale(Vec3::new(half * 2.0, 1.8, 0.7)),
-        ));
-        game.next_wall += (32.0 - s * 0.012).max(7.0) * rng.range(0.7..1.3);
-    }
-    // Packages rolling down with you, slower than you; more of them burn further on.
-    while game.next_roller < horizon {
-        let s = game.next_roller;
-        let x = rng.range(-HALF_WIDTH + 1.0..HALF_WIDTH - 1.0);
-        let (e, _) = spawn_package(&mut commands, &mut materials, &kit, &mut rng, x, s, 0.0);
-        commands.entity(e).insert(Roller { speed: START_SPEED * rng.range(0.3..0.75) + s * 0.01 });
-        if rng.chance((0.08 + s * 0.0003).min(0.35)) {
-            commands.entity(e).insert(Burning).with_child((
-                PointLight { color: Color::srgb(1.0, 0.5, 0.15), intensity: 300_000.0, range: 7.0, ..default() },
-                Transform::from_xyz(0.0, 1.0, 0.0),
-            ));
-        }
-        game.next_roller += rng.range(4.0..11.0);
-    }
-    for (e, pos) in &things {
-        if pos.s < game.s - BEHIND {
+    for (e, t) in &things {
+        if t.translation.z > me.translation.z + BEHIND {
             commands.entity(e).despawn();
         }
     }
+    let far = me.translation.z + BEHIND;
+    game.segments.retain(|seg| seg.start.z - TILE < far);
 }
 
-fn rollers(time: Res<Time>, mut q: Query<(&Roller, &Package, &mut PathPos, &mut Spin)>) {
-    let dt = time.delta_secs();
-    for (r, p, mut pos, mut spin) in &mut q {
-        pos.s += r.speed * dt;
-        spin.0 += r.speed * dt / (p.dims.y / 2.0).max(0.2);
-    }
-}
-
-/// Your trail: each package follows the one in front of it.
-fn trail(time: Res<Time>, game: Res<Game>, mut q: Query<(&Package, &mut PathPos, &mut Spin), With<InTrail>>) {
-    if game.dead {
-        return;
-    }
-    let dt = time.delta_secs();
-    let (mut lead_x, mut lead_s, mut lead_r) = (game.x, game.s, PLAYER_SIZE / 2.0);
-    for &e in &game.trail {
-        let Ok((p, mut pos, mut spin)) = q.get_mut(e) else { continue };
-        pos.s = lead_s - (lead_r + p.radius() + 0.3);
-        pos.x += (lead_x - pos.x) * (1.0 - (-8.0 * dt).exp());
-        spin.0 += game.speed * dt / (p.dims.y / 2.0).max(0.2);
-        (lead_x, lead_s, lead_r) = (pos.x, pos.s, p.radius());
-    }
-}
-
-fn falling(time: Res<Time>, mut commands: Commands, mut q: Query<(Entity, &Package, &mut PathPos, &mut Falling)>) {
-    let dt = time.delta_secs();
-    for (e, p, mut pos, mut f) in &mut q {
-        f.v -= 30.0 * dt;
-        pos.h += f.v * dt;
-        let rest = p.dims.y / 2.0;
-        if pos.h <= rest {
-            pos.h = rest;
-            commands.entity(e).remove::<Falling>();
-        }
-    }
-}
-
-/// Roll into a package and it joins your trail. Roll into a wall or a fire and you explode.
+/// Touch a package and it is tied to your trail. Touch a wall or a fire, or fall
+/// off the road, and you explode.
 fn hits(
     mut commands: Commands,
     mut game: ResMut<Game>,
     kit: Res<Kit>,
     mut rng: ResMut<Dice>,
-    mut player: Query<(&PathPos, &mut Visibility), With<Player>>,
-    walls: Query<(&PathPos, &Wall)>,
-    rollers: Query<(Entity, &PathPos, &Package, Has<Burning>), With<Roller>>,
-    trail: Query<(&PathPos, &Transform), With<InTrail>>,
+    player: Query<(Entity, &Transform, &LinearVelocity, &CollidingEntities), With<Player>>,
+    walls: Query<(), With<Wall>>,
+    packages: Query<Has<Burning>, (With<Package>, Without<InTrail>)>,
+    mut velocities: Query<&mut LinearVelocity, (With<InTrail>, Without<Player>)>,
 ) {
-    if game.dead {
-        return;
-    }
-    let Ok((me, mut visibility)) = player.single_mut() else { return };
-    let r = PLAYER_SIZE / 2.0;
-    let mut explode = walls
-        .iter()
-        .any(|(w, wall)| (w.s - me.s).abs() < r + 0.35 && (w.x - me.x).abs() < r + wall.half);
-    for (e, pos, p, burning) in &rollers {
-        if (pos.s - me.s).abs() < r + p.radius() && (pos.x - me.x).abs() < r + p.radius() {
+    let Ok((me, at, velocity, touching)) = player.single() else { return };
+    let mut explode = game.road_y(at.translation.z).is_some_and(|y| at.translation.y < y - 6.0);
+    for &other in touching.iter() {
+        if walls.contains(other) {
+            explode = true;
+        } else if let Ok(burning) = packages.get(other) {
             if burning {
                 explode = true;
             } else {
-                commands.entity(e).remove::<Roller>().insert(InTrail);
-                game.trail.push(e);
+                let lead = game.trail.last().copied().unwrap_or(me);
+                let link = commands
+                    .spawn((OfRun, DistanceJoint::new(lead, other).with_limits(0.6, 2.2)))
+                    .id();
+                commands.entity(other).insert(InTrail);
+                game.trail.push(other);
+                game.links.push(link);
             }
         }
     }
@@ -890,29 +842,32 @@ fn hits(
     }
     game.dead = true;
     game.dead_for = 0.0;
-    *visibility = Visibility::Hidden;
-    let at = world(me.x, me.s, me.h);
-    let forward = along().normalize() * game.speed * 0.5;
-    for _ in 0..14 {
-        let v = Vec3::new(rng.range(-6.0..6.0), rng.range(4.0..12.0), rng.range(-6.0..6.0)) + forward;
+    for link in std::mem::take(&mut game.links) {
+        commands.entity(link).despawn();
+    }
+    commands.entity(me).despawn();
+    let v = velocity.0;
+    for _ in 0..16 {
+        let size = rng.range(0.2..0.45);
         commands.spawn((
             OfRun,
-            Shard { velocity: v, turn: Vec3::new(rng.range(-9.0..9.0), rng.range(-9.0..9.0), 0.0), life: REBIRTH },
+            Shard { life: REBIRTH + rng.range(0.0..1.0) },
+            RigidBody::Dynamic,
+            Collider::cuboid(1.0, 1.0, 1.0),
+            Restitution::new(0.4),
+            LinearVelocity(v * 0.6 + rng.vec(7.0) + Vec3::Y * rng.range(4.0..9.0)),
+            AngularVelocity(rng.vec(12.0)),
             Mesh3d(kit.cube.clone()),
             MeshMaterial3d(kit.player_mat.clone()),
-            Transform::from_translation(at).with_scale(Vec3::splat(rng.range(0.2..0.45))),
+            Transform::from_translation(at.translation + rng.vec(0.4)).with_scale(Vec3::splat(size)),
         ));
     }
-    // The trail bursts apart with you.
+    // Your trail, untied, flies apart.
     for e in std::mem::take(&mut game.trail) {
-        let Ok((pos, _)) = trail.get(e) else { continue };
-        let away = Vec3::new(pos.x - me.x, 0.0, 0.0).normalize_or_zero() * 6.0;
-        let v = away + Vec3::new(rng.range(-4.0..4.0), rng.range(6.0..14.0), rng.range(-4.0..4.0)) + forward;
-        commands.entity(e).remove::<(InTrail, PathPos)>().insert(Shard {
-            velocity: v,
-            turn: Vec3::new(rng.range(-6.0..6.0), rng.range(-6.0..6.0), rng.range(-6.0..6.0)),
-            life: REBIRTH,
-        });
+        if let Ok(mut lv) = velocities.get_mut(e) {
+            lv.0 += rng.vec(6.0) + Vec3::Y * rng.range(5.0..10.0);
+        }
+        commands.entity(e).remove::<InTrail>();
     }
 }
 
@@ -923,37 +878,42 @@ fn bonus(
     kit: Res<Kit>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut rng: ResMut<Dice>,
+    player: Query<(Entity, &Transform), With<Player>>,
+    trail: Query<&Transform, With<InTrail>>,
 ) {
-    if game.dead || game.s < game.next_bonus {
+    let Ok((me, at)) = player.single() else { return };
+    let travelled = 4.0 - at.translation.z;
+    if travelled < game.next_bonus {
         return;
     }
     game.next_bonus += BONUS_EVERY;
-    let (x, s) = (game.x, game.s - 2.0 - game.trail.len() as f32 * 1.4);
-    let (e, _) = spawn_package(&mut commands, &mut materials, &kit, &mut rng, x, s, 9.0);
-    commands.entity(e).insert((InTrail, Falling { v: 0.0 }));
+    let lead = game.trail.last().copied().unwrap_or(me);
+    let above = trail.get(lead).map(|t| t.translation).unwrap_or(at.translation) + Vec3::new(0.0, 6.0, 1.5);
+    let spin = Quat::from_rotation_y(rng.range(0.0..std::f32::consts::TAU));
+    let e = spawn_package(&mut commands, &mut materials, &kit, &mut rng, above, spin);
+    let link = commands.spawn((OfRun, DistanceJoint::new(lead, e).with_limits(0.6, 2.2))).id();
+    commands.entity(e).insert(InTrail);
     game.trail.push(e);
+    game.links.push(link);
 }
 
-/// Puts everything on the path where its path position says, rolled by its spin.
-fn place(mut q: Query<(&PathPos, &mut Transform, Option<&Spin>)>) {
-    let t = tilt();
-    for (pos, mut tr, spin) in &mut q {
-        tr.translation = world(pos.x, pos.s, pos.h);
-        tr.rotation = match spin {
-            Some(spin) => t * Quat::from_rotation_x(-spin.0),
-            None => t,
-        };
-    }
-}
-
-fn follow_camera(time: Res<Time>, game: Res<Game>, mut cam: Query<&mut Transform, With<Camera3d>>) {
+/// Behind you and above, looking down the road, pulled back as you speed up.
+fn follow_camera(
+    time: Res<Time>,
+    player: Query<(&Transform, &LinearVelocity), (With<Player>, Without<Camera3d>)>,
+    mut cam: Query<&mut Transform, With<Camera3d>>,
+    mut focus: Local<Vec3>,
+) {
     let Ok(mut c) = cam.single_mut() else { return };
-    // Pulls back a little as you speed up.
-    let back = 9.0 + game.speed * 0.08;
-    let target = world(game.x * 0.6, game.s - back, 5.0 + game.speed * 0.04);
-    let k = 1.0 - (-5.0 * time.delta_secs()).exp();
-    c.translation = c.translation.lerp(target, k);
-    c.look_at(world(game.x * 0.8, game.s + 10.0, 0.0), Vec3::Y);
+    if let Ok((p, v)) = player.single() {
+        *focus = p.translation;
+        let back = 10.0 + v.0.length() * 0.12;
+        let target = p.translation + Vec3::new(p.translation.x * -0.3, 5.0 + v.0.length() * 0.05, back);
+        let k = 1.0 - (-5.0 * time.delta_secs()).exp();
+        c.translation = c.translation.lerp(target, k);
+    }
+    let look = *focus + Vec3::new(0.0, -2.0, -10.0);
+    c.look_at(look, Vec3::Y);
 }
 
 /// Burning packages throw up flames.
@@ -962,13 +922,13 @@ fn flames(
     time: Res<Time>,
     kit: Res<Kit>,
     mut rng: ResMut<Dice>,
-    burning: Query<(&Transform, &Package), With<Burning>>,
+    burning: Query<&Transform, With<Burning>>,
     mut q: Query<(Entity, &mut Flame, &mut Transform), Without<Burning>>,
 ) {
     let dt = time.delta_secs();
-    for (t, p) in &burning {
+    for t in &burning {
         if rng.chance(18.0 * dt) {
-            let spot = t.translation + Vec3::new(rng.range(-0.4..0.4) * p.dims.x, p.dims.y * 0.5, rng.range(-0.4..0.4) * p.dims.z);
+            let spot = t.translation + Vec3::new(rng.range(-0.4..0.4) * t.scale.x, t.scale.y * 0.5, rng.range(-0.4..0.4) * t.scale.z);
             commands.spawn((
                 OfRun,
                 Flame {
@@ -992,13 +952,9 @@ fn flames(
     }
 }
 
-fn shards(time: Res<Time>, mut commands: Commands, mut q: Query<(Entity, &mut Shard, &mut Transform)>) {
-    let dt = time.delta_secs();
-    for (e, mut s, mut t) in &mut q {
-        s.velocity.y -= 25.0 * dt;
-        t.translation += s.velocity * dt;
-        t.rotate(Quat::from_euler(EulerRot::XYZ, s.turn.x * dt, s.turn.y * dt, s.turn.z * dt));
-        s.life -= dt;
+fn shards(time: Res<Time>, mut commands: Commands, mut q: Query<(Entity, &mut Shard)>) {
+    for (e, mut s) in &mut q {
+        s.life -= time.delta_secs();
         if s.life <= 0.0 {
             commands.entity(e).despawn();
         }
@@ -1011,7 +967,8 @@ fn rebirth(
     time: Res<Time>,
     mut commands: Commands,
     mut game: ResMut<Game>,
-    mut player: Query<(&mut PathPos, &mut Spin, &mut Visibility), With<Player>>,
+    kit: Res<Kit>,
+    mut rng: ResMut<Dice>,
     of_run: Query<Entity, With<OfRun>>,
 ) {
     if !game.dead {
@@ -1025,9 +982,5 @@ fn rebirth(
     for e in &of_run {
         commands.entity(e).despawn();
     }
-    if let Ok((mut pos, mut spin, mut visibility)) = player.single_mut() {
-        *pos = PathPos { x: 0.0, s: 0.0, h: PLAYER_SIZE / 2.0 };
-        spin.0 = 0.0;
-        *visibility = Visibility::Visible;
-    }
+    spawn_player(&mut commands, &kit, &mut rng);
 }
