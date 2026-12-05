@@ -883,6 +883,19 @@ fn hits(
     if !(fell || smashed || burnt) {
         return;
     }
+    let cause = if fell { "fell" } else if smashed { "smashed" } else { "burnt" };
+    let road = game.nearest(at.translation).map(|s| s.start).unwrap_or_default();
+    let line = format!(
+        "died {cause} at {:.1?} speed {:.1} (before {:.1?}) nearest road start {:.1?}",
+        at.translation,
+        velocity.0.length(),
+        *before,
+        road
+    );
+    #[cfg(target_arch = "wasm32")]
+    console_log(&line);
+    #[cfg(not(target_arch = "wasm32"))]
+    info!("{line}");
     *before = Vec3::ZERO;
     game.dead = true;
     game.dead_for = 0.0;
