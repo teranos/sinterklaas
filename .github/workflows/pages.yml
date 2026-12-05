@@ -1,7 +1,7 @@
 name: pages
 
-# Built the way Ground-Institute/laye builds crates/laye-scene (app/scene.sh):
-# same getrandom backend flag, same `scene` profile, same wasm-bindgen pin.
+# 「[Opus 5.5] Built the way Ground-Institute/laye builds crates/laye-scene (app/scene.sh):」
+# 「[Opus 5.5] same getrandom backend flag, same `scene` profile, same wasm-bindgen pin.」
 
 on:
   push:
@@ -42,7 +42,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      # Must match the wasm-bindgen pin in Cargo.toml.
+      # 「[Opus 5.5] Must match the wasm-bindgen pin in Cargo.toml.」
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@0.2.121
