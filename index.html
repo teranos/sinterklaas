@@ -7,24 +7,15 @@
   <style>
     html, body { margin: 0; height: 100%; background: #0d0d1f; overflow: hidden; }
     canvas#scene { width: 100%; height: 100%; display: block; outline: none; }
-    #hud {
-      position: fixed; top: 12px; left: 12px; color: #fff; white-space: pre;
-      font: 18px/1.4 ui-monospace, Menlo, monospace; text-shadow: 0 1px 3px #000;
-      pointer-events: none;
-    }
   </style>
 </head>
 <body>
   <canvas id="scene" tabindex="0"></canvas>
-  <div id="hud">Sinterklaas laadt de pakjes in…</div>
   <script type="module">
-    import init, { status } from './out/sinterklaas.js';
-    const hud = document.getElementById('hud');
-    const scene = document.getElementById('scene');
+    import init from './out/sinterklaas.js';
     // winit throws "Using exceptions for control flow" on purpose once its event loop starts.
     init().catch((e) => { if (!String(e).includes('Using exceptions for control flow')) throw e; });
-    setInterval(() => { try { const s = status(); if (s) hud.textContent = s; } catch (_) {} }, 150);
-    setTimeout(() => scene.focus(), 500);
+    setTimeout(() => document.getElementById('scene').focus(), 500);
   </script>
 </body>
 </html>
