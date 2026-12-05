@@ -7,8 +7,8 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# The exact bevy line of Ground-Institute/laye crates/laye-scene, which runs in
-# the browser on webgl2.
+# 「[Opus 5.5] The exact bevy line of Ground-Institute/laye crates/laye-scene, which runs in」
+# 「[Opus 5.5] the browser on webgl2.」
 bevy = { version = "=0.19.0", default-features = false, features = [
     "default_app",
     "3d_api",
