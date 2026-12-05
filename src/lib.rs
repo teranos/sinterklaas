@@ -901,6 +901,7 @@ fn hits(
         })
     });
     let burnt = touching.iter().any(|&e| burning.contains(e));
+    let impact = *before;
     *before = velocity.0;
     if !(fell || smashed || burnt) {
         return;
@@ -908,10 +909,11 @@ fn hits(
     let cause = if fell { "fell" } else if smashed { "smashed" } else { "burnt" };
     let road = game.nearest(at.translation).map(|s| s.start).unwrap_or_default();
     let line = format!(
-        "died {cause} at {:.1?} speed {:.1} (before {:.1?}) nearest road start {:.1?}",
+        "died {cause} after {:.0} m at {:.1?} speed {:.1} (frame before {:.1?}) nearest road start {:.1?}",
+        *travelled,
         at.translation,
         velocity.0.length(),
-        *before,
+        impact,
         road
     );
     #[cfg(target_arch = "wasm32")]
