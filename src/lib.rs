@@ -2,20 +2,83 @@
 //! Packages are wrapped in different packing materials; some burn better than others.
 //! Bump into packages to bundle them for Sinterklaas. Don't burn.
 
+use std::sync::Mutex;
+
 use bevy::prelude::*;
-use rand::Rng;
+use bevy::window::WindowPlugin;
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::*;
 
 const FIELD: f32 = 28.0; // half-size of the plane
 const PACKAGE_COUNT: usize = 40;
 const PLAYER_SPEED: f32 = 9.0;
 const SPREAD_RADIUS: f32 = 2.6;
 
-fn main() {
+/// What the page shows above the scene; the page reads it through `status`.
+static STATUS: Mutex<String> = Mutex::new(String::new());
+
+/// The score, heat and help line, for the page to draw.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn status() -> String {
+    STATUS.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = Math, js_name = random)]
+    fn js_random() -> f64;
+}
+
+#[cfg(target_arch = "wasm32")]
+fn seed() -> u64 {
+    (js_random() * u64::MAX as f64) as u64
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn seed() -> u64 {
+    0x9E37_79B9_7F4A_7C15
+}
+
+/// Randomness: seeded once from the browser's Math.random, xorshift after.
+#[derive(Resource)]
+struct Dice(u64);
+
+impl Dice {
+    fn new() -> Self {
+        Dice(seed() | 1)
+    }
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    /// Uniform in [0, 1).
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+    fn range(&mut self, r: std::ops::Range<f32>) -> f32 {
+        r.start + (r.end - r.start) * self.unit()
+    }
+    fn index(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn chance(&mut self, p: f32) -> bool {
+        self.unit() < p
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen(start))]
+pub fn run() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Pakjesavond".into(),
-                canvas: Some("#bevy".into()),
+                title: "Pakjesavond".to_string(),
+                canvas: Some("#scene".to_owned()),
                 fit_canvas_to_parent: true,
                 prevent_default_event_handling: true,
                 ..default()
@@ -102,7 +165,7 @@ impl Packing {
         }
     }
 
-    fn material(self, rng: &mut impl Rng) -> StandardMaterial {
+    fn material(self, rng: &mut Dice) -> StandardMaterial {
         match self {
             Packing::Cardboard => StandardMaterial {
                 base_color: Color::srgb(0.62, 0.45, 0.27),
@@ -110,7 +173,7 @@ impl Packing {
                 ..default()
             },
             Packing::GiftPaper => StandardMaterial {
-                base_color: Color::hsl(rng.gen_range(0.0..360.0), 0.75, 0.5),
+                base_color: Color::hsl(rng.range(0.0..360.0), 0.75, 0.5),
                 perceptual_roughness: 0.4,
                 ..default()
             },
@@ -175,9 +238,6 @@ struct Flame {
     life: f32,
 }
 
-#[derive(Component)]
-struct Hud;
-
 /// A ribbon piece that flutters around its resting rotation.
 #[derive(Component)]
 struct Flutter {
@@ -195,7 +255,7 @@ fn add_ribbon(
     cube: &Handle<Mesh>,
     mat: &Handle<StandardMaterial>,
     amp: f32,
-    rng: &mut impl Rng,
+    rng: &mut Dice,
 ) {
     parent.spawn((
         Mesh3d(cube.clone()),
@@ -207,8 +267,8 @@ fn add_ribbon(
         MeshMaterial3d(mat.clone()),
         Transform::from_scale(Vec3::new(0.16, 1.03, 1.03)),
     ));
-    let phase = rng.gen_range(0.0..std::f32::consts::TAU);
-    let speed = rng.gen_range(5.0..8.0);
+    let phase = rng.range(0.0..std::f32::consts::TAU);
+    let speed = rng.range(5.0..8.0);
     // Pieces: (offset, rest rotation, scale, flutter axis, phase shift)
     let pieces = [
         (Vec3::new(-0.2, 0.62, 0.0), Quat::from_rotation_z(0.6), Vec3::new(0.4, 0.26, 0.1), Vec3::Z, 0.0),
@@ -278,7 +338,7 @@ fn setup(
     ));
 
     commands.spawn((
-        DirectionalLight { illuminance: 6000.0, shadow_maps_enabled: true, ..default() },
+        DirectionalLight { illuminance: 6000.0, shadow_maps_enabled: false, ..default() },
         Transform::from_xyz(8.0, 20.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
@@ -286,6 +346,8 @@ fn setup(
         Camera3d::default(),
         Transform::from_xyz(0.0, 14.0, 16.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+
+    let mut rng = Dice::new();
 
     // You: a gift-wrapped package with a ribbon.
     let ribbon = materials.add(StandardMaterial {
@@ -305,68 +367,51 @@ fn setup(
             })),
             Transform::from_xyz(0.0, 0.6, 0.0).with_scale(Vec3::splat(1.2)),
         ))
-        .with_children(|p| {
-            let mut rng = rand::thread_rng();
-            add_ribbon(p, &cube, &ribbon, 0.6, &mut rng);
-        });
+        .with_children(|p| add_ribbon(p, &cube, &ribbon, 0.6, &mut rng));
 
-    commands.spawn((
-        Hud,
-        Text::new(""),
-        TextFont { font_size: 22.0.into(), ..default() },
-        TextColor(Color::WHITE),
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(12.0),
-            left: Val::Px(12.0),
-            ..default()
-        },
-    ));
-
-    let mut rng = rand::thread_rng();
     for _ in 0..PACKAGE_COUNT {
         spawn_package(&mut commands, &mut materials, &cube, &mut rng);
     }
 
     commands.insert_resource(Assets3d { cube, flame_mats });
+    commands.insert_resource(rng);
 }
 
 fn spawn_package(
     commands: &mut Commands,
     materials: &mut Assets<StandardMaterial>,
     cube: &Handle<Mesh>,
-    rng: &mut impl Rng,
+    rng: &mut Dice,
 ) {
-    let packing = Packing::ALL[rng.gen_range(0..Packing::ALL.len())];
-    let size = rng.gen_range(0.6..1.6);
+    let packing = Packing::ALL[rng.index(Packing::ALL.len())];
+    let size = rng.range(0.6..1.6);
     let mut pos;
     loop {
         pos = Vec3::new(
-            rng.gen_range(-FIELD + 2.0..FIELD - 2.0),
+            rng.range(-FIELD + 2.0..FIELD - 2.0),
             size / 2.0,
-            rng.gen_range(-FIELD + 2.0..FIELD - 2.0),
+            rng.range(-FIELD + 2.0..FIELD - 2.0),
         );
         if pos.xz().length() > 4.0 {
             break;
         }
     }
     let ribbon = materials.add(StandardMaterial {
-        base_color: Color::hsl(rng.gen_range(0.0..360.0), 0.85, 0.6),
+        base_color: Color::hsl(rng.range(0.0..360.0), 0.85, 0.6),
         metallic: 0.5,
         perceptual_roughness: 0.3,
         ..default()
     });
-    let mut child_rng = rand::thread_rng();
     commands
         .spawn((
             Package { packing, size },
             Mesh3d(cube.clone()),
             MeshMaterial3d(materials.add(packing.material(rng))),
             Transform::from_translation(pos)
-                .with_rotation(Quat::from_rotation_y(rng.gen_range(0.0..std::f32::consts::TAU)))
-                .with_scale(Vec3::new(size, size * rng.gen_range(0.7..1.2), size)),
+                .with_rotation(Quat::from_rotation_y(rng.range(0.0..std::f32::consts::TAU)))
+                .with_scale(Vec3::new(size, size * rng.range(0.7..1.2), size)),
         ))
-        .with_children(|p| add_ribbon(p, cube, &ribbon, 0.3, &mut child_rng));
+        .with_children(|p| add_ribbon(p, cube, &ribbon, 0.3, rng));
 }
 
 fn move_player(
@@ -446,21 +491,21 @@ fn ignite_randomly(
     game: Res<Game>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     packages: Query<(Entity, &Package, &MeshMaterial3d<StandardMaterial>), Without<Burning>>,
+    mut rng: ResMut<Dice>,
 ) {
     if game.over {
         return;
     }
-    let mut rng = rand::thread_rng();
     // Somewhere, a candle tips over: on average every ~4 seconds, faster as you score.
     let rate = 0.25 + game.score as f32 * 0.004;
-    if !rng.gen_bool((rate * time.delta_secs()).clamp(0.0, 1.0) as f64) {
+    if !rng.chance(rate * time.delta_secs()) {
         return;
     }
     let candidates: Vec<_> = packages.iter().filter(|(_, p, _)| p.packing != Packing::Tin).collect();
     if candidates.is_empty() {
         return;
     }
-    let (e, p, m) = candidates[rng.gen_range(0..candidates.len())];
+    let (e, p, m) = candidates[rng.index(candidates.len())];
     set_on_fire(&mut commands, e, p.packing, &mut materials, m);
 }
 
@@ -472,8 +517,8 @@ fn spread_fire(
     burning: Query<&Transform, With<Burning>>,
     unburnt: Query<(Entity, &Transform, &Package, &MeshMaterial3d<StandardMaterial>), Without<Burning>>,
     player: Query<&Transform, With<Player>>,
+    mut rng: ResMut<Dice>,
 ) {
-    let mut rng = rand::thread_rng();
     let dt = time.delta_secs();
     let fires: Vec<Vec3> = burning.iter().map(|t| t.translation).collect();
     for (e, t, p, m) in &unburnt {
@@ -481,7 +526,7 @@ fn spread_fire(
             .iter()
             .filter(|f| f.distance(t.translation) < SPREAD_RADIUS + p.size * 0.5)
             .count();
-        if near > 0 && rng.gen_bool((p.packing.flammability() * near as f32 * dt).clamp(0.0, 1.0) as f64) {
+        if near > 0 && rng.chance(p.packing.flammability() * near as f32 * dt) {
             set_on_fire(&mut commands, e, p.packing, &mut materials, m);
         }
     }
@@ -507,30 +552,30 @@ fn burn(
     assets: Res<Assets3d>,
     mut burning: Query<(Entity, &mut Burning, &mut Transform, &Package)>,
     mut lights: Query<&mut PointLight>,
+    mut rng: ResMut<Dice>,
 ) {
-    let mut rng = rand::thread_rng();
     let dt = time.delta_secs();
     for (e, mut b, mut t, p) in &mut burning {
         b.left -= dt;
         if let Ok(mut l) = lights.get_mut(b.light) {
-            l.intensity = rng.gen_range(250_000.0..600_000.0);
+            l.intensity = rng.range(250_000.0..600_000.0);
         }
         // Shrink into ash.
         let frac = (b.left / p.packing.burn_time()).clamp(0.05, 1.0);
         t.scale = Vec3::splat(p.size) * Vec3::new(frac.sqrt(), frac, frac.sqrt());
         t.translation.y = t.scale.y / 2.0;
-        if rng.gen_bool((14.0 * dt).clamp(0.0, 1.0) as f64) {
+        if rng.chance(14.0 * dt) {
             commands.spawn((
                 Flame {
-                    velocity: Vec3::new(rng.gen_range(-0.4..0.4), rng.gen_range(1.5..3.0), rng.gen_range(-0.4..0.4)),
-                    life: rng.gen_range(0.4..0.9),
+                    velocity: Vec3::new(rng.range(-0.4..0.4), rng.range(1.5..3.0), rng.range(-0.4..0.4)),
+                    life: rng.range(0.4..0.9),
                 },
                 Mesh3d(assets.cube.clone()),
-                MeshMaterial3d(assets.flame_mats[rng.gen_range(0..2)].clone()),
+                MeshMaterial3d(assets.flame_mats[rng.index(2)].clone()),
                 Transform::from_translation(
-                    t.translation + Vec3::new(rng.gen_range(-0.4..0.4), t.scale.y / 2.0, rng.gen_range(-0.4..0.4)) * p.size,
+                    t.translation + Vec3::new(rng.range(-0.4..0.4), t.scale.y / 2.0, rng.range(-0.4..0.4)) * p.size,
                 )
-                .with_scale(Vec3::splat(rng.gen_range(0.15..0.35))),
+                .with_scale(Vec3::splat(rng.range(0.15..0.35))),
             ));
         }
         if b.left <= 0.0 {
@@ -576,18 +621,17 @@ fn respawn_packages(
     mut materials: ResMut<Assets<StandardMaterial>>,
     assets: Res<Assets3d>,
     packages: Query<(), With<Package>>,
+    mut rng: ResMut<Dice>,
 ) {
-    let mut rng = rand::thread_rng();
     for _ in packages.iter().count()..PACKAGE_COUNT {
         spawn_package(&mut commands, &mut materials, &assets.cube, &mut rng);
     }
 }
 
-fn hud(game: Res<Game>, mut q: Query<&mut Text, With<Hud>>) {
-    let Ok(mut text) = q.single_mut() else { return };
-    let bar_len = (game.heat / 5.0) as usize;
-    let bar = format!("{}{}", "#".repeat(bar_len), ".".repeat(20 - bar_len.min(20)));
-    text.0 = if game.over {
+fn hud(game: Res<Game>) {
+    let bar_len = ((game.heat / 5.0) as usize).min(20);
+    let bar = format!("{}{}", "#".repeat(bar_len), ".".repeat(20 - bar_len));
+    let text = if game.over {
         format!(
             "You burnt up! Sinterklaas got {} points of packages ({} others turned to ash).\nPress R to be a new package.",
             game.score, game.last_burnt
@@ -598,6 +642,9 @@ fn hud(game: Res<Game>, mut q: Query<&mut Text, With<Hud>>) {
             game.score, game.last_burnt, bar
         )
     };
+    if let Ok(mut s) = STATUS.lock() {
+        *s = text;
+    }
 }
 
 fn restart(

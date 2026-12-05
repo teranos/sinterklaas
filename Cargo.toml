@@ -3,15 +3,31 @@ name = "sinterklaas"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
-bevy = { version = "0.19.0", default-features = false, features = ["3d", "ui", "webgl2", "default_font"] }
-rand = "0.8"
-getrandom = { version = "0.2", features = ["js"] }
+# The exact bevy line of Ground-Institute/laye crates/laye-scene, which runs in
+# the browser on webgl2.
+bevy = { version = "=0.19.0", default-features = false, features = [
+    "default_app",
+    "3d_api",
+    "3d_bevy_render",
+    "tonemapping_luts",
+    "bevy_winit",
+    "webgl2",
+] }
 
-[profile.release]
-opt-level = "s"
-lto = "thin"
-codegen-units = 16
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.121"
+getrandom = { version = "=0.3.4", features = ["wasm_js"] }
+getrandom_v02 = { package = "getrandom", version = "=0.2.17", features = ["js"] }
 
-[profile.dev.package."*"]
-opt-level = 2
+[profile.scene]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+debug = false
+panic = "abort"

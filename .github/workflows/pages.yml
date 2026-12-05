@@ -1,5 +1,8 @@
 name: pages
 
+# Built the way Ground-Institute/laye builds crates/laye-scene (app/scene.sh):
+# same getrandom backend flag, same `scene` profile, same wasm-bindgen pin.
+
 on:
   push:
     branches: [main]
@@ -14,7 +17,23 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+env:
+  RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+
 jobs:
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -23,12 +42,12 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      # Must match the wasm-bindgen version in Cargo.lock.
+      # Must match the wasm-bindgen pin in Cargo.toml.
       - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-bindgen@0.2.130
-      - run: cargo build --release --locked --target wasm32-unknown-unknown
-      - run: wasm-bindgen --target web --no-typescript --out-dir site/out target/wasm32-unknown-unknown/release/sinterklaas.wasm
+          tool: wasm-bindgen@0.2.121
+      - run: cargo build --locked --profile scene --target wasm32-unknown-unknown
+      - run: wasm-bindgen --target web --no-typescript --out-dir site/out target/wasm32-unknown-unknown/scene/sinterklaas.wasm
       - run: cp index.html site/ && ls -la site site/out
       - uses: actions/upload-pages-artifact@v3
         with:
